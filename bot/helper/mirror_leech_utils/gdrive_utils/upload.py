@@ -3,6 +3,7 @@ from googleapiclient.http import MediaFileUpload
 from json import loads as json_loads
 from logging import getLogger
 from os import path as ospath, listdir, remove
+from time import monotonic
 from tenacity import (
     retry,
     wait_exponential,
@@ -14,7 +15,8 @@ from tenacity import (
 from ....core.config_manager import Config
 from ...ext_utils.bot_utils import async_to_sync, SetInterval
 from ...ext_utils.files_utils import get_mime_type
-from ...mirror_leech_utils.gdrive_utils.helper import GoogleDriveHelper
+from .helper import GoogleDriveHelper
+from .split_upload import upload_split
 
 LOGGER = getLogger(__name__)
 
@@ -27,6 +29,26 @@ class GoogleDriveUpload(GoogleDriveHelper):
         self._is_errored = False
         super().__init__()
         self.is_uploading = True
+        self._started = monotonic()
+        self._part_progress = None
+        self._split = Config.GDRIVE_SPLIT_UPLOAD and not getattr(
+            listener, "original_drive_upload", False
+        )
+
+    @property
+    def processed_bytes(self):
+        progress = self._part_progress
+        if progress is None:
+            return self.proc_bytes
+        base, positions = progress
+        return base + sum(positions)
+
+    @property
+    def speed(self):
+        if self._split:
+            elapsed = monotonic() - self._started
+            return self.processed_bytes / elapsed if elapsed else 0
+        return super().speed
 
     def user_setting(self):
         if self.listener.up_dest.startswith("mtp:"):
@@ -45,6 +67,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
         LOGGER.info(f"Uploading: {self._path}")
         self._updater = SetInterval(self.update_interval, self.progress)
         dir_id = None
+        mime_type = None
         try:
             self.service = self.authorize()
             if ospath.isfile(self._path):
@@ -75,13 +98,15 @@ class GoogleDriveUpload(GoogleDriveHelper):
                     return
                 LOGGER.info(f"Uploaded To G-Drive: {self.listener.name}")
         except Exception as err:
+            if self.listener.is_cancelled:
+                return
             if isinstance(err, RetryError):
                 LOGGER.info(f"Total Attempts: {err.last_attempt.attempt_number}")
                 err = err.last_attempt.exception()
             err = str(err).replace(">", "").replace("<", "")
             LOGGER.error(err)
-            async_to_sync(self.listener.on_upload_error, err)
             self._is_errored = True
+            async_to_sync(self.listener.on_upload_error, err)
         finally:
             self._updater.cancel()
             if self.listener.is_cancelled and not self._is_errored:
@@ -137,12 +162,30 @@ class GoogleDriveUpload(GoogleDriveHelper):
                 break
         return new_id
 
+    def _upload_file(self, file_path, file_name, mime_type, dest_id, in_dir=True):
+        if not self._split:
+            return self._upload_native(file_path, file_name, mime_type, dest_id, in_dir)
+        link = upload_split(
+            self,
+            file_path,
+            file_name,
+            mime_type,
+            dest_id,
+            Config.GD_DESP,
+            Config.IS_TEAM_DRIVE,
+        )
+        try:
+            remove(file_path)
+        except OSError:
+            LOGGER.warning("Unable to remove uploaded file %s", file_path)
+        return link
+
     @retry(
         wait=wait_exponential(multiplier=2, min=3, max=6),
         stop=stop_after_attempt(3),
         retry=retry_if_exception_type(Exception),
     )
-    def _upload_file(self, file_path, file_name, mime_type, dest_id, in_dir=True):
+    def _upload_native(self, file_path, file_name, mime_type, dest_id, in_dir=True):
         file_metadata = {
             "name": file_name,
             "description": Config.GD_DESP,
@@ -207,7 +250,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
                             self.proc_bytes -= self.file_processed_bytes
                             self.file_processed_bytes = 0
                             self.status = None
-                            return self._upload_file(
+                            return self._upload_native(
                                 file_path,
                                 file_name,
                                 mime_type,

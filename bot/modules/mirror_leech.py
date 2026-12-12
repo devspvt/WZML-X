@@ -149,6 +149,7 @@ class Mirror(TaskListener):
             "-f": False,
             "-fd": False,
             "-fu": False,
+            "--og": False,
             "-hl": False,
             "-bt": False,
             "-ut": False,
@@ -218,6 +219,7 @@ class Mirror(TaskListener):
         self.force_run = args["-f"]
         self.force_download = args["-fd"]
         self.force_upload = args["-fu"]
+        self.original_drive_upload = args["--og"]
         self.convert_audio = args["-ca"]
         self.convert_video = args["-cv"]
         self.name_swap = args["-ns"]

@@ -226,6 +226,11 @@ def arg_parser(items, arg_base):
     if not items:
         return
 
+    # A standalone switch can also precede the link.
+    if "--og" in arg_base and "--og" in items:
+        arg_base["--og"] = True
+        items = [item for item in items if item != "--og"]
+
     arg_start = -1
     i = 0
     total = len(items)

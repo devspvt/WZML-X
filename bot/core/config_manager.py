@@ -74,6 +74,7 @@ class Config:
     INC_TASK_RESUME = False
     INDEX_URL = ""
     IS_TEAM_DRIVE = False
+    GDRIVE_SPLIT_UPLOAD = False
     JD_EMAIL = ""
     JD_PASS = ""
     MEGA_EMAIL = ""
@@ -217,6 +218,9 @@ class Config:
         for attr in dir(settings):
             if hasattr(cls, attr):
                 value = getattr(settings, attr)
+                if attr == "GDRIVE_SPLIT_UPLOAD":
+                    cls.set(attr, value)
+                    continue
                 if not value:
                     continue
                 if isinstance(value, str):

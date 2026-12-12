@@ -590,7 +590,7 @@ class TaskListener(TaskConfig):
                 elif multi_links:
                     for name, url in multi_links:
                         buttons.url_button(name, url)
-                else:
+                elif rclone_path:
                     msg += f"\n\nPath: <code>{rclone_path}</code>"
                 if rclone_path and Config.RCLONE_SERVE_URL and not self.private_link:
                     remote, rpath = rclone_path.split(":", 1)
@@ -602,12 +602,12 @@ class TaskListener(TaskConfig):
                         "🔗 Rclone Link", share_url, style=ButtonStyle.PRIMARY
                     )
                 if not rclone_path and dir_id:
-                    INDEX_URL = self.user_dict.get("INDEX_URL", "") or ""
-                    if not INDEX_URL:
-                        INDEX_URL = Config.INDEX_URL or ""
+                    INDEX_URL = (
+                        self.index_link or self.user_dict.get("INDEX_URL") or Config.INDEX_URL
+                    )
                     if INDEX_URL and self.name:
                         safe_name = rutils.quote(self.name.strip("/"))
-                        share_url = f"{INDEX_URL}/{safe_name}"
+                        share_url = f"{INDEX_URL.rstrip('/')}/{safe_name}"
                         if mime_type == "Folder":
                             share_url += "/"
                         buttons.url_button(

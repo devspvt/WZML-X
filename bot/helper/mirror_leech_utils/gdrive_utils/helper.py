@@ -69,7 +69,7 @@ class GoogleDriveHelper:
             self.proc_bytes += chunk_size
             self.total_time += self.update_interval
 
-    def authorize(self):
+    def authorize(self, *, account_index=None):
         credentials = None
         if self.use_sa:
             json_files = sorted(f for f in listdir("accounts") if f.endswith(".json"))
@@ -77,7 +77,9 @@ class GoogleDriveHelper:
             if self.sa_number == 0:
                 LOGGER.error("No service account files found in accounts/")
                 raise ValueError("No service account files found")
-            if self.service is None:
+            if account_index is not None:
+                self.sa_index = account_index
+            elif self.service is None:
                 self.sa_index = randrange(self.sa_number)
             elif self.sa_index >= self.sa_number:
                 self.sa_index = 0

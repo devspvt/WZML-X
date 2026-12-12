@@ -138,6 +138,7 @@ TIMEZONE = "Asia/Kolkata"
 GDRIVE_ID = ""
 GD_DESP = "Uploaded with WZ Bot"
 IS_TEAM_DRIVE = False
+GDRIVE_SPLIT_UPLOAD = False
 STOP_DUPLICATE = False
 INDEX_URL = ""
 

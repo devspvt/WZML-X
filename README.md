@@ -203,6 +203,7 @@ Then tune the optional behavior from `config_sample.py`.
    | `DEFAULT_LANG` | Bot language |
    | `STATUS_LIMIT` | How much status data is shown |
    | `DEFAULT_UPLOAD` | Default upload target |
+   | `GDRIVE_SPLIT_UPLOAD` | [Upload Google Drive files in four parts](#google-drive-uploads), disabled by default |
    | `LEECH_SPLIT_SIZE` | How large leech outputs are split |
    | `QUEUE_ALL`, `QUEUE_DOWNLOAD`, `QUEUE_UPLOAD` | Queue pressure and concurrency |
    | `SHOW_CLOUD_LINK` | Whether cloud links are shown to users |
@@ -246,6 +247,18 @@ Then tune the optional behavior from `config_sample.py`.
    without `-ad` nothing changes. Magnets stop after 3 min with no seeders and
    2 h overall, and are removed from your AllDebrid history if the task fails.
 </details>
+
+### Google Drive uploads
+
+Set `GDRIVE_SPLIT_UPLOAD = True` in `config.py` to upload each file in four parallel parts, including files inside folders. The default is `False`. This setting only affects the Google Drive API uploader.
+
+| Command | Result when splitting is enabled |
+| --- | --- |
+| `/mirror <link> -up gd` | Upload four parts per file |
+| `/mirror <link> -up gd --og` | Upload each file whole |
+| `/qm <torrent> -up gd --og` | Upload each torrent file whole |
+
+Use `--og` for one job, including yt-dlp jobs. Set `INDEX_URL` to the matching Bhadoo root (for example, `https://index.example/0:`) and install the matching index Worker before enabling splitting. The Index Link streams the original file and supports resumed downloads. The Cloud Link opens its Drive folder with the four raw parts. Keep those parts together. Use `--og` for native Drive previews or sharing outside the index.
 
 ## Project Layout
 

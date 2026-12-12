@@ -1,0 +1,278 @@
+"""Offline Drive API integration tests. No bot initialization or credentials."""
+
+import ast
+import json
+import re
+import sys
+import unittest
+from importlib import import_module
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier, get_ident
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+from googleapiclient.discovery import build
+from httplib2 import Response
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_uploader():
+    # Use the real Drive client and upload code without importing Telegram.
+    modules = {}
+
+    def stub(key, **attrs):
+        mod = modules[key] = ModuleType(key)
+        mod.__path__ = [str(ROOT.joinpath(*key.split(".")))]
+        vars(mod).update(attrs)
+
+    for key in (
+        "bot",
+        "bot.core",
+        "bot.helper",
+        "bot.helper.ext_utils",
+        "bot.helper.mirror_leech_utils",
+        "bot.helper.mirror_leech_utils.gdrive_utils",
+    ):
+        stub(key)
+    cfg = SimpleNamespace(
+        GDRIVE_SPLIT_UPLOAD=True,
+        USE_SERVICE_ACCOUNTS=False,
+        GD_DESP="test",
+        IS_TEAM_DRIVE=True,
+        DRIVE_CATEGORY_SA="",
+    )
+    stub("bot.core.config_manager", Config=cfg)
+    stub("bot.helper.ext_utils.links_utils", is_gdrive_id=lambda s: False)
+    stub(
+        "bot.helper.ext_utils.bot_utils",
+        async_to_sync=lambda f, *a, **kw: f(*a, **kw),
+        SetInterval=lambda *args: SimpleNamespace(cancel=lambda: None),
+    )
+    stub(
+        "bot.helper.ext_utils.files_utils",
+        get_mime_type=lambda p: "application/octet-stream",
+    )
+    with patch.dict(sys.modules, modules):
+        base = "bot.helper.mirror_leech_utils.gdrive_utils."
+        return import_module(base + "upload"), import_module(base + "split_upload")
+
+
+upload, split = load_uploader()
+
+
+class Drive:
+    def __init__(self):
+        self.started = Barrier(4, timeout=10)
+        self.parts = {}
+        self.folders = {}
+        self.threads = set()
+        self.fault = None
+        self.resume = False
+        self.prefix = b""
+        self.sessions = {}
+
+    def client(self, *args, **kwargs):
+        return build("drive", "v3", http=self, cache_discovery=False)
+
+    def close(self):
+        pass
+
+    def request(self, uri, method, body=None, headers=None, **kwargs):
+        url = urlsplit(uri)
+        query = parse_qs(url.query)
+
+        def ok(payload, **headers):
+            return Response(
+                {"status": "200", "content-type": "application/json", **headers}
+            ), json.dumps(payload).encode()
+
+        if method == "POST" and "uploadType" not in query:
+            key = "dir" + str(len(self.folders))
+            self.folders[key] = json.loads(body)
+            return ok({"id": key})
+        if method == "PATCH":
+            item = self.folders[url.path.split("/")[-1]]
+            update = json.loads(body)
+            if update.get("properties", {}).get("wzmlSplit") == "v1":
+                assert len(self.parts) == 4
+            item.update(update)
+            return ok({"id": url.path.split("/")[-1]})
+        if method == "POST" and query.get("uploadType") == ["multipart"]:
+            index = re.search(rb'"wzmlPart":\s*"(\d)"', body)[1].decode()
+            self.threads.add(get_ident())
+            self.started.wait()
+            self.parts[index] = b""
+            return ok({"id": "part" + index, "size": "0"})
+        if method == "POST" and query.get("uploadType") == ["resumable"]:
+            meta = json.loads(body)
+            index = meta["properties"]["wzmlPart"]
+            assert (
+                self.folders[meta["parents"][0]]["properties"]["wzmlSplit"] == "pending"
+            )
+            self.threads.add(get_ident())
+            self.sessions[index] = meta
+            self.started.wait()
+            return ok({}, location="https://example.invalid/upload/" + index)
+        if method == "PUT":
+            index = url.path.split("/")[-1]
+            if self.fault and index == "3":
+                self.fault()
+            if self.resume and index == "2":
+                if body is None or body == b"":
+                    return Response({"status": "308", "range": "bytes=0-36"}), b""
+                if not self.prefix:
+                    self.prefix = body.read(37)
+                    raise ConnectionResetError("interrupted")
+                assert headers["Content-Range"].startswith("bytes 37-")
+            buf = BytesIO()
+            while block := body.read(11):
+                buf.write(block)
+            data = buf.getvalue()
+            assert len(data) == int(headers["Content-Length"])
+            if index == "2":
+                data = self.prefix + data
+            self.parts[index] = data
+            return ok({"id": "part" + index, "size": str(len(data))})
+        raise AssertionError((method, url.path, query))
+
+
+class SplitTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "café #1.mp4"
+        self.payload = bytes(range(251)) * 127
+        self.path.write_bytes(self.payload)
+        self.drive = Drive()
+        self.listener = SimpleNamespace(
+            up_dest="root",
+            name=self.path.name,
+            is_cancelled=False,
+            original_drive_upload=False,
+            on_upload_complete=self.complete,
+            on_upload_error=self.fail,
+        )
+        self.link = None
+        auth = patch.object(upload.GoogleDriveHelper, "authorize", self.drive.client)
+        auth.start()
+        self.addCleanup(auth.stop)
+
+    def complete(self, link, *args, **kwargs):
+        self.link = link
+        self.result = args
+
+    def test_parallel(self):
+        task = upload.GoogleDriveUpload(self.listener, str(self.path))
+        task.upload()
+        self.assertEqual(len(self.drive.threads), 4)
+        self.assertEqual(
+            b"".join(self.drive.parts[str(i)] for i in range(1, 5)), self.payload
+        )
+        self.assertEqual(self.link, "https://drive.google.com/drive/folders/dir0")
+        self.assertEqual(self.drive.folders["dir0"]["name"], self.path.name)
+        self.assertEqual(
+            self.drive.folders["dir0"]["properties"],
+            {
+                "wzmlSplit": "v1",
+                "wzmlSize": str(len(self.payload)),
+                "wzmlMime": "application/octet-stream",
+            },
+        )
+        self.assertEqual(task.processed_bytes, len(self.payload))
+        self.assertFalse(self.path.exists())
+
+    def test_tiny(self):
+        for payload in (b"", b"a", b"bc", b"xyz"):
+            self.path.write_bytes(payload)
+            self.drive.parts.clear()
+            upload.GoogleDriveUpload(self.listener, str(self.path)).upload()
+            self.assertEqual(len(self.drive.parts), 4)
+            self.assertEqual(
+                b"".join(self.drive.parts[str(i)] for i in range(1, 5)), payload
+            )
+
+    def test_resume(self):
+        self.drive.resume = True
+        with patch.object(split, "sleep", lambda seconds: None):
+            self.test_parallel()
+        self.assertEqual(len(self.drive.prefix), 37)
+
+    def test_nested(self):
+        root = self.path.parent
+        nested = root / "nested"
+        nested.mkdir()
+        self.path.rename(nested / self.path.name)
+        self.listener.name = "collection"
+        task = upload.GoogleDriveUpload(self.listener, str(root))
+        task.upload()
+        self.assertEqual(self.drive.folders["dir2"]["parents"], ["dir1"])
+        self.assertEqual(self.result, (1, 1, "Folder"))
+        self.assertEqual(self.link, "https://drive.google.com/drive/folders/dir0")
+
+    def test_failed_and_cancelled(self):
+        def fail():
+            raise ValueError("simulated transfer failure")
+
+        for cancel in (False, True):
+            self.drive = Drive()
+            self.drive.fault = (
+                (lambda: setattr(self.listener, "is_cancelled", True))
+                if cancel
+                else fail
+            )
+            with patch.object(upload.GoogleDriveHelper, "authorize", self.drive.client):
+                task = upload.GoogleDriveUpload(self.listener, str(self.path))
+                task.service = self.drive.client()
+                with self.assertRaises((ValueError, InterruptedError)):
+                    task._upload_file(
+                        str(self.path), self.path.name, "text/plain", "root"
+                    )
+            self.assertTrue(self.drive.folders["dir0"]["trashed"])
+            self.assertTrue(self.path.exists())
+            self.assertEqual(task.processed_bytes, 0)
+
+    def test_original(self):
+        for enabled, original in [(False, False), (False, True), (True, True)]:
+            self.listener.original_drive_upload = original
+            with patch.object(upload.Config, "GDRIVE_SPLIT_UPLOAD", enabled):
+                task = upload.GoogleDriveUpload(self.listener, str(self.path))
+                with patch.object(
+                    task, "_upload_native", return_value="native"
+                ) as native:
+                    self.assertEqual(task._upload_file("p", "n", "m", "root"), "native")
+                    native.assert_called_once()
+
+    def test_offsets(self):
+        for size in (0, 1, 2, 3, 4, 5, 11, 100, 999, 10485760003):
+            spans = list(split.ranges(size))
+            self.assertEqual(len(spans), 4)
+            self.assertEqual(sum(n for _, n in spans), size)
+            self.assertEqual(
+                [i for i, _ in spans], [sum(n for _, n in spans[:x]) for x in range(4)]
+            )
+        with self.path.open("rb") as f:
+            reader = split.PartReader(f, 11, 27, lambda: False, lambda _: None)
+            self.assertEqual(reader.read(500), self.payload[11:38])
+            reader.seek(-3, 2)
+            self.assertEqual(reader.read(), self.payload[35:38])
+            with self.assertRaises(ValueError):
+                reader.seek(28)
+
+    def test_command(self):
+        tree = ast.parse((ROOT / "bot/helper/ext_utils/bot_utils.py").read_text())
+        fn = next(f for f in tree.body if getattr(f, "name", None) == "arg_parser")
+        ns = {
+            "Config": SimpleNamespace(
+                DISABLE_BULK=False, DISABLE_MULTI=False, DISABLE_SEED=False
+            )
+        }
+        # Load only this local function, avoiding bot initialization.
+        exec(compile(ast.Module([fn], []), "bot_utils.py", "exec"), ns)  # noqa: S102
+        for cmd in ("url --og -n name", "--og url -n name", "url -n name --og"):
+            args = {"link": "", "--og": False, "-n": ""}
+            ns["arg_parser"](cmd.split(), args)
+            self.assertEqual(args, {"link": "url", "--og": True, "-n": "name"})
