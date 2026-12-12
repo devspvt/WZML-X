@@ -9,12 +9,31 @@ from uuid import uuid4
 
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseUpload
-from httplib2 import HttpLib2Error
+from httplib2 import HttpLib2Error, HTTPSConnectionWithTimeout
 
 from .helper import GoogleDriveHelper
 
 LOGGER = getLogger(__name__)
 PART_COUNT = 4
+
+
+class PartConnection(HTTPSConnectionWithTimeout):
+    """Use larger TLS writes without changing Drive's resume boundaries."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.blocksize = 1024 * 1024
+
+
+class PartTransport:
+    """Select the connection before httplib2 caches it on the session POST."""
+
+    def __init__(self, http):
+        self.http = http
+        self.credentials = getattr(http, "credentials", None)
+
+    def request(self, *args, **kwargs):
+        return self.http.request(*args, connection_type=PartConnection, **kwargs)
 
 
 def ranges(size):
@@ -83,12 +102,13 @@ def send_media(client, metadata, reader):
             if not reader.length:
                 return request.execute(num_retries=3)
             # Let the API client query the committed offset before a retry.
+            transport = PartTransport(request.http)
             failures = 0
             while True:
                 if reader.cancelled():
                     raise InterruptedError("Drive upload cancelled")
                 try:
-                    _, result = request.next_chunk(num_retries=0)
+                    _, result = request.next_chunk(http=transport, num_retries=0)
                 except (HttpError, HttpLib2Error, OSError) as error:
                     if reader.cancelled() or failures >= 3:
                         raise

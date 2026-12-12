@@ -84,6 +84,10 @@ class Drive:
     def request(self, uri, method, body=None, headers=None, **kwargs):
         url = urlsplit(uri)
         query = parse_qs(url.query)
+        if method == "PUT" or query.get("uploadType") == ["resumable"]:
+            assert kwargs["connection_type"] is split.PartConnection
+        else:
+            assert "connection_type" not in kwargs
 
         def ok(payload, **headers):
             return Response(
@@ -164,6 +168,19 @@ class SplitTests(unittest.TestCase):
     def complete(self, link, *args, **kwargs):
         self.link = link
         self.result = args
+
+    def test_part_connection(self):
+        conn = split.PartConnection("www.googleapis.com", timeout=31)
+        self.assertEqual(conn.blocksize, 1024**2)
+        self.assertEqual(conn.timeout, 31)
+        writes = []
+        conn.sock = SimpleNamespace(sendall=writes.append)
+        payload = bytes(range(251)) * 9000
+        conn.send(BytesIO(payload))
+        self.assertEqual(
+            [len(b) for b in writes], [1048576, 1048576, len(payload) - 2097152]
+        )
+        self.assertEqual(b"".join(writes), payload)
 
     def test_parallel(self):
         task = upload.GoogleDriveUpload(self.listener, str(self.path))
