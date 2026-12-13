@@ -1,6 +1,6 @@
 from re import match as re_match
 from base64 import urlsafe_b64decode, urlsafe_b64encode
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 
 def is_magnet(url: str):
@@ -90,6 +90,21 @@ def is_gdrive_id(id_: str):
             id_,
         )
     )
+
+
+def drive_index_url(index_url, name, *, is_folder, folder_id=None):
+    base = index_url.rstrip("/")
+    # Bhadoo roots support ID lookup even after an upload is moved. Keep
+    # ordinary path links for other index layouts and hidden Drive links.
+    if (
+        is_folder
+        and folder_id
+        and re_match(r"^[A-Za-z0-9_-]+$", folder_id)
+        and re_match(r"^https?://[^/?#]+/[0-9]+:$", base)
+    ):
+        return f"{base}findpath?id={folder_id}"
+    path = quote(name.strip("/"))
+    return f"{base}/{path}" + ("/" if is_folder else "")
 
 
 def encode_slink(string):

@@ -28,7 +28,7 @@ from ...core.tg_client import TgClient
 from ...core.config_manager import Config
 from ...core.torrent_manager import TorrentManager
 from ..ext_utils.bot_utils import sync_to_async
-from ..ext_utils.links_utils import encode_slink
+from ..ext_utils.links_utils import drive_index_url, encode_slink
 from ..ext_utils.db_handler import database
 from ..ext_utils.files_utils import (
     clean_download,
@@ -606,10 +606,12 @@ class TaskListener(TaskConfig):
                         self.index_link or self.user_dict.get("INDEX_URL") or Config.INDEX_URL
                     )
                     if INDEX_URL and self.name:
-                        safe_name = rutils.quote(self.name.strip("/"))
-                        share_url = f"{INDEX_URL.rstrip('/')}/{safe_name}"
-                        if mime_type == "Folder":
-                            share_url += "/"
+                        share_url = drive_index_url(
+                            INDEX_URL,
+                            self.name,
+                            is_folder=mime_type == "Folder",
+                            folder_id=dir_id if Config.SHOW_CLOUD_LINK else None,
+                        )
                         buttons.url_button(
                             "⚡ Index Link", share_url, style=ButtonStyle.PRIMARY
                         )

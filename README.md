@@ -261,6 +261,8 @@ Set `GDRIVE_SPLIT_UPLOAD = True` in `config.py` to upload each file in four para
 
 Use `-og` for one job, including yt-dlp jobs. Set `INDEX_URL` to the matching Bhadoo root (for example, `https://index.example/0:`) and install the matching index Worker before enabling splitting. The Index Link streams the original file and supports resumed downloads. The Cloud Link opens its Drive folder with the four raw parts. Keep those parts together. Use `-og` for native Drive previews or sharing outside the index.
 
+For a Bhadoo root such as `https://index.example/0:/`, folder buttons use `/0:findpath?id=…` when `SHOW_CLOUD_LINK` is enabled. This lets the index resolve the folder after a move or rename. File buttons and indexes configured with a subdirectory keep their path URLs.
+
 ## Project Layout
 
 | Path | Purpose |
