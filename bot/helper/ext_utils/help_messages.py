@@ -2,7 +2,7 @@
 mirror = """<b>Send link along with command line or </b>
 
 /cmd link
-/cmd link --og (single Drive file)
+/cmd link -og (single Drive file)
 
 <b>By replying to link/file</b>:
 
@@ -118,8 +118,8 @@ Note: Only mb and gb are supported or write in bytes without unit!"""
 
 upload = """<b>Upload Destination</b>: -up
 
-<code>--og</code> keeps each file whole on Google Drive when split uploads are enabled.
-<code>/mirror link --og</code> or <code>/qm link --og</code>
+<code>-og</code> keeps each file whole on Google Drive when split uploads are enabled.
+<code>/mirror link -og</code>, <code>/qm link -og</code> or reply with <code>/mirror -og</code>
 
 /cmd link -up rcl/gdl (rcl: to select rclone config, remote & path | gdl: To select token.pickle, gdrive id) using buttons
 You can directly add the upload path: -up remote:dir/subdir or -up Gdrive_id or -up id/username (telegram) or -up id/username|topic_id (telegram)

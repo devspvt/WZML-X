@@ -226,10 +226,15 @@ def arg_parser(items, arg_base):
     if not items:
         return
 
-    # A standalone switch can also precede the link.
-    if "--og" in arg_base and "--og" in items:
-        arg_base["--og"] = True
-        items = [item for item in items if item != "--og"]
+    # Consume the switch before parsing the link or a multi-word -n value.
+    # Some keyboards turn the old double hyphen into a single Unicode dash.
+    if "-og" in arg_base:
+        original_flags = {"-og", "--og", "—og", "–og"}
+        if not original_flags.isdisjoint(items):
+            arg_base["-og"] = True
+            items = [item for item in items if item not in original_flags]
+            if not any(items):
+                return
 
     arg_start = -1
     i = 0

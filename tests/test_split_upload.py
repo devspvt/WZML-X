@@ -279,7 +279,7 @@ class SplitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reader.seek(28)
 
-    def test_command(self):
+    def parse_command(self, command):
         tree = ast.parse((ROOT / "bot/helper/ext_utils/bot_utils.py").read_text())
         fn = next(f for f in tree.body if getattr(f, "name", None) == "arg_parser")
         ns = {
@@ -289,7 +289,38 @@ class SplitTests(unittest.TestCase):
         }
         # Load only this local function, avoiding bot initialization.
         exec(compile(ast.Module([fn], []), "bot_utils.py", "exec"), ns)  # noqa: S102
-        for cmd in ("url --og -n name", "--og url -n name", "url -n name --og"):
-            args = {"link": "", "--og": False, "-n": ""}
-            ns["arg_parser"](cmd.split(), args)
-            self.assertEqual(args, {"link": "url", "--og": True, "-n": "name"})
+        args = {"link": "", "-og": False, "-n": ""}
+        ns["arg_parser"](command.split(" ")[1:], args)
+        return args
+
+    def test_original_reply(self):
+        for command in ("/m1", "/mirror1", "/qm1", "/y1"):
+            for flag in ("-og", "--og", "—og", "–og"):
+                with self.subTest(command=command, flag=flag):
+                    args = self.parse_command(f"{command} {flag}")
+                    # An empty link lets the handler use the replied-to message.
+                    self.assertEqual(args, {"link": "", "-og": True, "-n": ""})
+                    self.listener.original_drive_upload = args["-og"]
+                    task = upload.GoogleDriveUpload(self.listener, str(self.path))
+                    self.assertFalse(task._split)
+        self.assertEqual(self.parse_command("/m1   -og ")["link"], "")
+
+    def test_original_flag_position(self):
+        for cmd in (
+            "/m1 url -og -n my file.mkv",
+            "/m1 -og url -n my file.mkv",
+            "/m1 url -n my file.mkv -og",
+            "/m1 url -n my file.mkv —og",
+        ):
+            self.assertEqual(
+                self.parse_command(cmd),
+                {"link": "url", "-og": True, "-n": "my file.mkv"},
+            )
+
+    def test_original_flag_must_be_standalone(self):
+        url = "https://example.org/movie-og.mkv?value=--og"
+        self.assertEqual(
+            self.parse_command(f"/m1 {url} -n movie-og.mkv"),
+            {"link": url, "-og": False, "-n": "movie-og.mkv"},
+        )
+        self.assertFalse(self.parse_command("/m1")["-og"])
