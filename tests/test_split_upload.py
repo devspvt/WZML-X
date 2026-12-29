@@ -182,6 +182,7 @@ class SplitTests(unittest.TestCase):
         )
         self.assertEqual(b"".join(writes), payload)
 
+    @patch.object(upload, "MIN_SPLIT_SIZE", 0)
     def test_parallel(self):
         task = upload.GoogleDriveUpload(self.listener, str(self.path))
         task.upload()
@@ -202,6 +203,7 @@ class SplitTests(unittest.TestCase):
         self.assertEqual(task.processed_bytes, len(self.payload))
         self.assertFalse(self.path.exists())
 
+    @patch.object(upload, "MIN_SPLIT_SIZE", 0)
     def test_tiny(self):
         for payload in (b"", b"a", b"bc", b"xyz"):
             self.path.write_bytes(payload)
@@ -218,6 +220,7 @@ class SplitTests(unittest.TestCase):
             self.test_parallel()
         self.assertEqual(len(self.drive.prefix), 37)
 
+    @patch.object(upload, "MIN_SPLIT_SIZE", 0)
     def test_nested(self):
         root = self.path.parent
         nested = root / "nested"
@@ -230,6 +233,7 @@ class SplitTests(unittest.TestCase):
         self.assertEqual(self.result, (1, 1, "Folder"))
         self.assertEqual(self.link, "https://drive.google.com/drive/folders/dir0")
 
+    @patch.object(upload, "MIN_SPLIT_SIZE", 0)
     def test_failed_and_cancelled(self):
         def fail():
             raise ValueError("simulated transfer failure")
@@ -251,6 +255,46 @@ class SplitTests(unittest.TestCase):
             self.assertTrue(self.drive.folders["dir0"]["trashed"])
             self.assertTrue(self.path.exists())
             self.assertEqual(task.processed_bytes, 0)
+
+    def test_split_threshold(self):
+        limit = 100 * 1024 * 1024
+        for size in (0, 358, 53226, limit - 1, limit, limit + 1):
+            with self.subTest(size=size):
+                with self.path.open("wb") as f:
+                    f.truncate(size)
+                task = upload.GoogleDriveUpload(self.listener, str(self.path))
+                with (
+                    patch.object(task, "_upload_native", return_value="native") as native,
+                    patch.object(upload, "upload_split", return_value="split") as parts,
+                ):
+                    link = task._upload_file(
+                        str(self.path), self.path.name, "video/mp4", "root", False
+                    )
+                    self.assertEqual(link, "native" if size < limit else "split")
+                    self.assertEqual(native.call_count, int(size < limit))
+                    self.assertEqual(parts.call_count, int(size >= limit))
+
+    def test_mixed_nested_folder(self):
+        root = self.path.parent
+        nested = root / "nested"
+        nested.mkdir()
+        (nested / "poster.jpg").write_bytes(b"poster")
+        (root / "notes.txt").write_bytes(b"text")
+        task = upload.GoogleDriveUpload(self.listener, str(root))
+        with (
+            patch.object(upload, "MIN_SPLIT_SIZE", len(self.payload)),
+            patch.object(task, "_upload_native") as native,
+        ):
+            task.upload()
+        self.assertEqual(
+            {call.args[1] for call in native.call_args_list},
+            {"poster.jpg", "notes.txt"},
+        )
+        self.assertEqual(self.result, (3, 1, "Folder"))
+        self.assertEqual(len(self.drive.parts), 4)
+        self.assertEqual(
+            b"".join(self.drive.parts[str(i)] for i in range(1, 5)), self.payload
+        )
 
     def test_original(self):
         for enabled, original in [(False, False), (False, True), (True, True)]:

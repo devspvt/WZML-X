@@ -250,16 +250,16 @@ Then tune the optional behavior from `config_sample.py`.
 
 ### Google Drive uploads
 
-Set `GDRIVE_SPLIT_UPLOAD = True` in `config.py` to upload each file in four parallel parts, including files inside folders. The default is `False`. This setting only affects the Google Drive API uploader.
+Set `GDRIVE_SPLIT_UPLOAD = True` in `config.py` to upload files of 100 MiB (104,857,600 bytes) or larger in four parallel parts. The bot checks each file separately, including files inside folders. Smaller files stay whole. The default is `False`. This setting only affects the Google Drive API uploader.
 
 | Command | Result when splitting is enabled |
 | --- | --- |
-| `/mirror <link> -up gd` | Upload four parts per file |
+| `/mirror <link> -up gd` | Split files of 100 MiB or larger |
 | `/mirror -og` in reply to a link | Upload each file whole |
 | `/mirror <link> -up gd -og` | Upload each file whole |
 | `/qm <torrent> -up gd -og` | Upload each torrent file whole |
 
-Use `-og` for one job, including yt-dlp jobs. Set `INDEX_URL` to the matching Bhadoo root (for example, `https://index.example/0:`) and install the matching index Worker before enabling splitting. The Index Link streams the original file and supports resumed downloads. The Cloud Link opens its Drive folder with the four raw parts. Keep those parts together. Use `-og` for native Drive previews or sharing outside the index.
+Use `-og` for one job, including yt-dlp jobs. Set `INDEX_URL` to the matching Bhadoo root (for example, `https://index.example/0:`) and install the matching index Worker before enabling splitting. The Index Link streams the original file and supports resumed downloads. For a split file, the Cloud Link opens its Drive folder with the four raw parts. Keep those parts together. Use `-og` for native Drive previews or sharing outside the index.
 
 For a Bhadoo root such as `https://index.example/0:/`, folder buttons use `/0:findpath?id=…` when `SHOW_CLOUD_LINK` is enabled. This lets the index resolve the folder after a move or rename. File buttons and indexes configured with a subdirectory keep their path URLs.
 

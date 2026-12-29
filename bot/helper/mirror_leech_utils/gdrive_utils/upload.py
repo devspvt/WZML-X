@@ -19,6 +19,7 @@ from .helper import GoogleDriveHelper
 from .split_upload import upload_split
 
 LOGGER = getLogger(__name__)
+MIN_SPLIT_SIZE = 100 * 1024 * 1024  # 100 MB in the bot’s size display
 
 
 class GoogleDriveUpload(GoogleDriveHelper):
@@ -163,7 +164,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
         return new_id
 
     def _upload_file(self, file_path, file_name, mime_type, dest_id, in_dir=True):
-        if not self._split:
+        if not self._split or ospath.getsize(file_path) < MIN_SPLIT_SIZE:
             return self._upload_native(file_path, file_name, mime_type, dest_id, in_dir)
         link = upload_split(
             self,
@@ -194,7 +195,8 @@ class GoogleDriveUpload(GoogleDriveHelper):
         if dest_id is not None:
             file_metadata["parents"] = [dest_id]
 
-        if ospath.getsize(file_path) == 0:
+        file_size = ospath.getsize(file_path)
+        if file_size == 0:
             media_body = MediaFileUpload(file_path, mimetype=mime_type, resumable=False)
             response = (
                 self.service.files()
@@ -267,6 +269,9 @@ class GoogleDriveUpload(GoogleDriveHelper):
             remove(file_path)
         except Exception:
             pass
+        # A single-chunk upload may finish between progress updates. Count
+        # its remaining bytes before the next file starts in a mixed folder.
+        self.proc_bytes += file_size - self.file_processed_bytes
         self.file_processed_bytes = 0
         if not Config.IS_TEAM_DRIVE:
             self.set_permission(response["id"])
