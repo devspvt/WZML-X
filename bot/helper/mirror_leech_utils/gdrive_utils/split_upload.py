@@ -1,4 +1,4 @@
-"""Four independent Drive uploads, published as a single indexed file."""
+"""Eight independent Drive uploads, published as a single indexed file."""
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from logging import getLogger
@@ -14,7 +14,7 @@ from httplib2 import HttpLib2Error, HTTPSConnectionWithTimeout
 from .helper import GoogleDriveHelper
 
 LOGGER = getLogger(__name__)
-PART_COUNT = 4
+PART_COUNT = 8
 
 
 class PartConnection(HTTPSConnectionWithTimeout):
@@ -211,6 +211,7 @@ def upload_split(owner, path, name, mime_type, parent, description, team_drive):
                     "name": name,
                     "properties": {
                         "wzmlSplit": "v1",
+                        "wzmlParts": str(PART_COUNT),
                         "wzmlSize": str(size),
                         "wzmlMime": mime_type,
                     },

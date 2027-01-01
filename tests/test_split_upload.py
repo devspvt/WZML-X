@@ -66,7 +66,7 @@ upload, split = load_uploader()
 
 class Drive:
     def __init__(self):
-        self.started = Barrier(4, timeout=10)
+        self.started = Barrier(8, timeout=10)
         self.parts = {}
         self.folders = {}
         self.threads = set()
@@ -102,7 +102,7 @@ class Drive:
             item = self.folders[url.path.split("/")[-1]]
             update = json.loads(body)
             if update.get("properties", {}).get("wzmlSplit") == "v1":
-                assert len(self.parts) == 4
+                assert len(self.parts) == 8
             item.update(update)
             return ok({"id": url.path.split("/")[-1]})
         if method == "POST" and query.get("uploadType") == ["multipart"]:
@@ -186,9 +186,9 @@ class SplitTests(unittest.TestCase):
     def test_parallel(self):
         task = upload.GoogleDriveUpload(self.listener, str(self.path))
         task.upload()
-        self.assertEqual(len(self.drive.threads), 4)
+        self.assertEqual(len(self.drive.threads), 8)
         self.assertEqual(
-            b"".join(self.drive.parts[str(i)] for i in range(1, 5)), self.payload
+            b"".join(self.drive.parts[str(i)] for i in range(1, 9)), self.payload
         )
         self.assertEqual(self.link, "https://drive.google.com/drive/folders/dir0")
         self.assertEqual(self.drive.folders["dir0"]["name"], self.path.name)
@@ -196,6 +196,7 @@ class SplitTests(unittest.TestCase):
             self.drive.folders["dir0"]["properties"],
             {
                 "wzmlSplit": "v1",
+                "wzmlParts": "8",
                 "wzmlSize": str(len(self.payload)),
                 "wzmlMime": "application/octet-stream",
             },
@@ -209,9 +210,9 @@ class SplitTests(unittest.TestCase):
             self.path.write_bytes(payload)
             self.drive.parts.clear()
             upload.GoogleDriveUpload(self.listener, str(self.path)).upload()
-            self.assertEqual(len(self.drive.parts), 4)
+            self.assertEqual(len(self.drive.parts), 8)
             self.assertEqual(
-                b"".join(self.drive.parts[str(i)] for i in range(1, 5)), payload
+                b"".join(self.drive.parts[str(i)] for i in range(1, 9)), payload
             )
 
     def test_resume(self):
@@ -291,9 +292,9 @@ class SplitTests(unittest.TestCase):
             {"poster.jpg", "notes.txt"},
         )
         self.assertEqual(self.result, (3, 1, "Folder"))
-        self.assertEqual(len(self.drive.parts), 4)
+        self.assertEqual(len(self.drive.parts), 8)
         self.assertEqual(
-            b"".join(self.drive.parts[str(i)] for i in range(1, 5)), self.payload
+            b"".join(self.drive.parts[str(i)] for i in range(1, 9)), self.payload
         )
 
     def test_original(self):
@@ -308,12 +309,12 @@ class SplitTests(unittest.TestCase):
                     native.assert_called_once()
 
     def test_offsets(self):
-        for size in (0, 1, 2, 3, 4, 5, 11, 100, 999, 10485760003):
+        for size in (0, 1, 2, 3, 4, 5, 7, 8, 9, 11, 100, 999, 10485760003):
             spans = list(split.ranges(size))
-            self.assertEqual(len(spans), 4)
+            self.assertEqual(len(spans), 8)
             self.assertEqual(sum(n for _, n in spans), size)
             self.assertEqual(
-                [i for i, _ in spans], [sum(n for _, n in spans[:x]) for x in range(4)]
+                [i for i, _ in spans], [sum(n for _, n in spans[:x]) for x in range(8)]
             )
         with self.path.open("rb") as f:
             reader = split.PartReader(f, 11, 27, lambda: False, lambda _: None)
