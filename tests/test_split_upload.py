@@ -68,6 +68,8 @@ class Drive:
     def __init__(self):
         self.started = Barrier(8, timeout=10)
         self.parts = {}
+        self.native = {}
+        self.native_barrier = None
         self.folders = {}
         self.threads = set()
         self.fault = None
@@ -106,6 +108,10 @@ class Drive:
             item.update(update)
             return ok({"id": url.path.split("/")[-1]})
         if method == "POST" and query.get("uploadType") == ["multipart"]:
+            if b'"wzmlPart"' not in body:
+                meta = json.loads(re.search(rb"\{[^\r\n]+\}", body)[0])
+                self.native[meta["name"]] = (meta, b"")
+                return ok({"id": "empty", "size": "0"})
             index = re.search(rb'"wzmlPart":\s*"(\d)"', body)[1].decode()
             self.threads.add(get_ident())
             self.started.wait()
@@ -113,6 +119,13 @@ class Drive:
             return ok({"id": "part" + index, "size": "0"})
         if method == "POST" and query.get("uploadType") == ["resumable"]:
             meta = json.loads(body)
+            if "properties" not in meta:
+                self.threads.add(get_ident())
+                key = "file-" + str(get_ident())
+                self.sessions[key] = meta
+                if self.native_barrier:
+                    self.native_barrier.wait()
+                return ok({}, location="https://example.invalid/upload/" + key)
             index = meta["properties"]["wzmlPart"]
             assert (
                 self.folders[meta["parents"][0]]["properties"]["wzmlSplit"] == "pending"
@@ -137,6 +150,10 @@ class Drive:
                 buf.write(block)
             data = buf.getvalue()
             assert len(data) == int(headers["Content-Length"])
+            if index.startswith("file-"):
+                meta = self.sessions[index]
+                self.native[meta["name"]] = (meta, data)
+                return ok({"id": index, "size": str(len(data))})
             if index == "2":
                 data = self.prefix + data
             self.parts[index] = data
@@ -230,7 +247,12 @@ class SplitTests(unittest.TestCase):
         self.listener.name = "collection"
         task = upload.GoogleDriveUpload(self.listener, str(root))
         task.upload()
-        self.assertEqual(self.drive.folders["dir2"]["parents"], ["dir1"])
+        self.assertEqual(len(self.drive.folders), 2)
+        self.assertEqual(self.drive.folders["dir1"]["parents"], ["dir0"])
+        meta, data = self.drive.native[self.path.name]
+        self.assertEqual(meta["parents"], ["dir1"])
+        self.assertEqual(data, self.payload)
+        self.assertFalse(self.drive.parts)
         self.assertEqual(self.result, (1, 1, "Folder"))
         self.assertEqual(self.link, "https://drive.google.com/drive/folders/dir0")
 
@@ -265,11 +287,13 @@ class SplitTests(unittest.TestCase):
                     f.truncate(size)
                 task = upload.GoogleDriveUpload(self.listener, str(self.path))
                 with (
-                    patch.object(task, "_upload_native", return_value="native") as native,
+                    patch.object(
+                        task, "_upload_native", return_value="native"
+                    ) as native,
                     patch.object(upload, "upload_split", return_value="split") as parts,
                 ):
                     link = task._upload_file(
-                        str(self.path), self.path.name, "video/mp4", "root", False
+                        str(self.path), self.path.name, "video/mp4", "root"
                     )
                     self.assertEqual(link, "native" if size < limit else "split")
                     self.assertEqual(native.call_count, int(size < limit))
@@ -282,20 +306,99 @@ class SplitTests(unittest.TestCase):
         (nested / "poster.jpg").write_bytes(b"poster")
         (root / "notes.txt").write_bytes(b"text")
         task = upload.GoogleDriveUpload(self.listener, str(root))
+        (root / "empty.txt").touch()
+        with patch.object(upload, "MIN_SPLIT_SIZE", len(self.payload)):
+            task.upload()
+        self.assertEqual(self.result, (4, 1, "Folder"))
+        self.assertFalse(self.drive.parts)
+        self.assertEqual(
+            {name: data for name, (_, data) in self.drive.native.items()},
+            {
+                self.path.name: self.payload,
+                "notes.txt": b"text",
+                "poster.jpg": b"poster",
+                "empty.txt": b"",
+            },
+        )
+        self.assertEqual(task.processed_bytes, len(self.payload) + 10)
+
+    @patch.object(upload, "MIN_SPLIT_SIZE", 1)
+    def test_eight_native_transfers_across_subfolders(self):
+        root = self.path.parent
+        nested = root / "nested"
+        nested.mkdir()
+        for i in range(15):
+            ((root if i < 4 else nested) / f"file{i}").write_bytes(self.payload)
+        self.drive.native_barrier = Barrier(8, timeout=5)
+        task = upload.GoogleDriveUpload(self.listener, str(root))
+        task.upload()
+        self.assertEqual(len(self.drive.threads), 8)
+        self.assertEqual(len(self.drive.native), 16)
+        self.assertTrue(
+            all(data == self.payload for _, data in self.drive.native.values())
+        )
+        self.assertFalse(self.drive.parts)
+        self.assertEqual(task.processed_bytes, 16 * len(self.payload))
+        self.assertEqual(self.result, (16, 1, "Folder"))
+
+    @patch.object(upload, "MIN_SPLIT_SIZE", 1)
+    def test_extracted_one_large_file(self):
+        self.listener.extract = True
+        self.listener.name = "archive"
+        task = upload.GoogleDriveUpload(self.listener, str(self.path.parent))
+        task.upload()
+        self.assertEqual(len(self.drive.folders), 1)
+        self.assertEqual(self.drive.folders["dir0"]["name"], "archive")
+        self.assertEqual(self.drive.native[self.path.name][1], self.payload)
+        self.assertFalse(self.drive.parts)
+        self.assertEqual(self.result, (1, 0, "Folder"))
+
+    def test_extracted_tree_keeps_all_folders(self):
+        root = self.path.parent
+        nested = root / "archive" / "season"
+        nested.mkdir(parents=True)
+        self.path.rename(nested / self.path.name)
+        (nested / "notes.txt").write_bytes(b"notes")
+        self.listener.extract = "password"
+        self.listener.name = "archive"
+        task = upload.GoogleDriveUpload(self.listener, str(root))
+        with patch.object(upload, "MIN_SPLIT_SIZE", 1):
+            task.upload()
+        self.assertEqual(self.result, (2, 2, "Folder"))
+        self.assertEqual(
+            [(item["name"], item["parents"]) for item in self.drive.folders.values()],
+            [("archive", ["root"]), ("archive", ["dir0"]), ("season", ["dir1"])],
+        )
+        for meta, _ in self.drive.native.values():
+            self.assertEqual(meta["parents"], ["dir2"])
+        self.assertFalse(self.drive.parts)
+
+    def test_folder_failure(self):
+        errors = []
+        self.listener.on_upload_error = errors.append
+        task = upload.GoogleDriveUpload(self.listener, str(self.path.parent))
         with (
-            patch.object(upload, "MIN_SPLIT_SIZE", len(self.payload)),
-            patch.object(task, "_upload_native") as native,
+            patch.object(upload, "send_media", side_effect=ValueError("bad upload")),
+            self.assertLogs(upload.LOGGER, level="ERROR"),
         ):
             task.upload()
-        self.assertEqual(
-            {call.args[1] for call in native.call_args_list},
-            {"poster.jpg", "notes.txt"},
-        )
-        self.assertEqual(self.result, (3, 1, "Folder"))
-        self.assertEqual(len(self.drive.parts), 8)
-        self.assertEqual(
-            b"".join(self.drive.parts[str(i)] for i in range(1, 9)), self.payload
-        )
+        self.assertEqual(errors, ["bad upload"])
+        self.assertIsNone(self.link)
+        self.assertTrue(self.path.exists())
+
+    def test_folder_cancellation(self):
+        def cancel(*args):
+            self.listener.is_cancelled = True
+            raise InterruptedError("cancelled")
+
+        task = upload.GoogleDriveUpload(self.listener, str(self.path.parent))
+        with (
+            patch.object(upload, "send_media", side_effect=cancel),
+            self.assertRaises(InterruptedError),
+        ):
+            task._upload_dir(str(self.path.parent), "root")
+        self.assertEqual(task.total_files, 0)
+        self.assertTrue(self.path.exists())
 
     def test_original(self):
         for enabled, original in [(False, False), (False, True), (True, True)]:

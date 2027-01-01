@@ -84,10 +84,19 @@ class PartReader:
         return data
 
 
+def upload_client(owner):
+    # Each upload thread needs its own httplib2 transport.
+    client = GoogleDriveHelper()
+    client.token_path = owner.token_path
+    client.use_sa = owner.use_sa
+    client.service = client.authorize(account_index=owner.sa_index)
+    return client
+
+
 def send_media(client, metadata, reader):
     media = MediaIoBaseUpload(
         reader,
-        mimetype="application/octet-stream",
+        mimetype=metadata["mimeType"],
         # A positive size keeps the Drive client's Content-Range end absolute
         # when resuming from a partially acknowledged PUT.
         chunksize=max(1, reader.length),
@@ -152,11 +161,7 @@ def upload_split(owner, path, name, mime_type, parent, description, team_drive):
         return stop.is_set() or owner.listener.is_cancelled
 
     def transfer(index, offset, length):
-        # httplib2 transports cannot be shared across upload threads.
-        client = GoogleDriveHelper()
-        client.token_path = owner.token_path
-        client.use_sa = owner.use_sa
-        client.service = client.authorize(account_index=owner.sa_index)
+        client = upload_client(owner)
         metadata = {
             "name": f"part-{index + 1}",
             "parents": [folder_id],

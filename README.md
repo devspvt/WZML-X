@@ -203,7 +203,7 @@ Then tune the optional behavior from `config_sample.py`.
    | `DEFAULT_LANG` | Bot language |
    | `STATUS_LIMIT` | How much status data is shown |
    | `DEFAULT_UPLOAD` | Default upload target |
-   | `GDRIVE_SPLIT_UPLOAD` | [Upload Google Drive files in eight parts](#google-drive-uploads), disabled by default |
+   | `GDRIVE_SPLIT_UPLOAD` | [Split standalone Google Drive uploads into eight parts](#google-drive-uploads), disabled by default |
    | `LEECH_SPLIT_SIZE` | How large leech outputs are split |
    | `QUEUE_ALL`, `QUEUE_DOWNLOAD`, `QUEUE_UPLOAD` | Queue pressure and concurrency |
    | `SHOW_CLOUD_LINK` | Whether cloud links are shown to users |
@@ -250,11 +250,14 @@ Then tune the optional behavior from `config_sample.py`.
 
 ### Google Drive uploads
 
-Set `GDRIVE_SPLIT_UPLOAD = True` in `config.py` to upload files of 100 MiB (104,857,600 bytes) or larger in eight parallel parts. The bot checks each file separately, including files inside folders. Smaller files stay whole. The default is `False`. This setting only affects the Google Drive API uploader.
+The Google Drive API uploader keeps each file in a folder whole and uploads up to eight files at once across the entire folder tree. Extracted files stay whole, even when an archive contains only one file. The bot preserves the folder structure. This works with splitting enabled or disabled.
+
+Set `GDRIVE_SPLIT_UPLOAD = True` in `config.py` to split a standalone file of 100 MiB (104,857,600 bytes) or larger into eight parallel parts. Smaller files stay whole. The default is `False`.
 
 | Command | Result when splitting is enabled |
 | --- | --- |
-| `/mirror <link> -up gd` | Split files of 100 MiB or larger |
+| `/mirror <link> -up gd` | Split a standalone file of 100 MiB or larger |
+| `/mirror <archive> -up gd -e` | Extract and upload up to eight whole files at once |
 | `/mirror -og` in reply to a link | Upload each file whole |
 | `/mirror <link> -up gd -og` | Upload each file whole |
 | `/qm <torrent> -up gd -og` | Upload each torrent file whole |

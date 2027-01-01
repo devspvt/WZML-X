@@ -204,7 +204,7 @@ DEFAULT_DESP = {
     "INC_TASK_NOTIFY": "Notify about incomplete tasks after restart. Default: False.",
     "INC_TASK_RESUME": "Auto-resume incomplete tasks on restart. Default: False.",
     "INDEX_URL": "Google Drive Index URL for direct links.",
-    "GDRIVE_SPLIT_UPLOAD": "Split files of 100 MB or larger into eight parts. Use -og to keep files whole.",
+    "GDRIVE_SPLIT_UPLOAD": "Split standalone files of 100 MiB or larger into eight parts. Use -og to keep a file whole.",
     "IS_TEAM_DRIVE": "Set True for TeamDrive uploads. Default: False.",
     "JD_EMAIL": "JDownloader account email for premium downloads.",
     "JD_PASS": "JDownloader account password.",

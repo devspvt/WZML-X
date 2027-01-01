@@ -1,24 +1,29 @@
-from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaFileUpload
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from json import loads as json_loads
 from logging import getLogger
-from os import path as ospath, listdir, remove
+from os import listdir, remove
+from os import path as ospath
+from threading import Event, Lock
 from time import monotonic
+
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
 from tenacity import (
-    retry,
-    wait_exponential,
-    stop_after_attempt,
-    retry_if_exception_type,
     RetryError,
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
 )
 
 from ....core.config_manager import Config
-from ...ext_utils.bot_utils import async_to_sync, SetInterval
+from ...ext_utils.bot_utils import SetInterval, async_to_sync
 from ...ext_utils.files_utils import get_mime_type
 from .helper import GoogleDriveHelper
-from .split_upload import upload_split
+from .split_upload import PartReader, send_media, upload_client, upload_split
 
 LOGGER = getLogger(__name__)
+FOLDER_WORKERS = 8
 MIN_SPLIT_SIZE = 100 * 1024 * 1024  # 100 MB in the bot’s size display
 
 
@@ -32,8 +37,10 @@ class GoogleDriveUpload(GoogleDriveHelper):
         self.is_uploading = True
         self._started = monotonic()
         self._part_progress = None
-        self._split = Config.GDRIVE_SPLIT_UPLOAD and not getattr(
-            listener, "original_drive_upload", False
+        self._split = (
+            Config.GDRIVE_SPLIT_UPLOAD
+            and not getattr(listener, "original_drive_upload", False)
+            and not getattr(listener, "extract", False)
         )
 
     @property
@@ -46,7 +53,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
 
     @property
     def speed(self):
-        if self._split:
+        if self._split or self._part_progress is not None:
             elapsed = monotonic() - self._started
             return self.processed_bytes / elapsed if elapsed else 0
         return super().speed
@@ -78,7 +85,6 @@ class GoogleDriveUpload(GoogleDriveHelper):
                     self.listener.name,
                     mime_type,
                     self.listener.up_dest,
-                    in_dir=False,
                 )
                 if self.listener.is_cancelled:
                     return
@@ -91,9 +97,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
                     ospath.basename(ospath.abspath(self.listener.name)),
                     self.listener.up_dest,
                 )
-                result = self._upload_dir(self._path, dir_id)
-                if result is None:
-                    raise ValueError("Upload has been manually cancelled!")
+                self._upload_dir(self._path, dir_id)
                 link = self.G_DRIVE_DIR_BASE_DOWNLOAD_URL.format(dir_id)
                 if self.listener.is_cancelled:
                     return
@@ -141,31 +145,89 @@ class GoogleDriveUpload(GoogleDriveHelper):
             )
             return
 
-    def _upload_dir(self, input_directory, dest_id):
-        list_dirs = listdir(input_directory)
-        if len(list_dirs) == 0:
-            return dest_id
-        new_id = None
-        for item in list_dirs:
-            current_file_name = ospath.join(input_directory, item)
-            if ospath.isdir(current_file_name):
-                current_dir_id = self.create_directory(item, dest_id)
-                new_id = self._upload_dir(current_file_name, current_dir_id)
+    def _folder_files(self, directory, parent, cancelled):
+        for name in listdir(directory):
+            if cancelled():
+                return
+            path = ospath.join(directory, name)
+            if ospath.isdir(path):
+                child = self.create_directory(name, parent)
                 self.total_folders += 1
+                yield from self._folder_files(path, child, cancelled)
             else:
-                mime_type = get_mime_type(current_file_name)
-                file_name = current_file_name.split("/")[-1]
-                self.sa_count = 1
-                self._upload_file(current_file_name, file_name, mime_type, dest_id)
-                self.total_files += 1
-                new_id = dest_id
-            if self.listener.is_cancelled:
-                break
-        return new_id
+                yield path, name, parent
 
-    def _upload_file(self, file_path, file_name, mime_type, dest_id, in_dir=True):
+    def _upload_dir(self, input_directory, dest_id):
+        stop = Event()
+        lock = Lock()
+        positions = [0] * FOLDER_WORKERS
+
+        def cancelled():
+            return stop.is_set() or self.listener.is_cancelled
+
+        files = self._folder_files(input_directory, dest_id, cancelled)
+
+        def worker(index):
+            client = None
+            try:
+                while not cancelled():
+                    # Only traversal and folder creation use the parent Drive client.
+                    with lock:
+                        item = next(files, None)
+                    if item is None or cancelled():
+                        return
+                    if client is None:
+                        client = upload_client(self)
+                    client.sa_count = 1
+                    path, name, parent = item
+                    base = positions[index]
+
+                    def report(position, offset=base):
+                        positions[index] = max(positions[index], offset + position)
+
+                    metadata = {
+                        "name": name,
+                        "parents": [parent],
+                        "description": Config.GD_DESP,
+                        "mimeType": get_mime_type(path),
+                    }
+                    size = ospath.getsize(path)
+                    with open(path, "rb") as source:
+                        reader = PartReader(source, 0, size, cancelled, report)
+                        result = send_media(client, metadata, reader)
+                    if not result.get("id") or int(result["size"]) != size:
+                        raise ValueError(f"Drive returned a different size for {name}")
+                    if cancelled():
+                        return
+                    if not Config.IS_TEAM_DRIVE:
+                        client.set_permission(result["id"])
+                    try:
+                        remove(path)
+                    except OSError:
+                        LOGGER.warning("Unable to remove uploaded file %s", path)
+                    with lock:
+                        self.total_files += 1
+            finally:
+                if client is not None:
+                    client.service.close()
+
+        self._part_progress = (self.proc_bytes, positions)
+        try:
+            with ThreadPoolExecutor(max_workers=FOLDER_WORKERS) as pool:
+                jobs = [pool.submit(worker, i) for i in range(FOLDER_WORKERS)]
+                try:
+                    for job in as_completed(jobs):
+                        job.result()
+                except Exception:
+                    stop.set()
+                    raise
+            self.proc_bytes += sum(positions)
+        finally:
+            self._part_progress = None
+
+    def _upload_file(self, file_path, file_name, mime_type, dest_id):
         if not self._split or ospath.getsize(file_path) < MIN_SPLIT_SIZE:
-            return self._upload_native(file_path, file_name, mime_type, dest_id, in_dir)
+            return self._upload_native(file_path, file_name, mime_type, dest_id)
         link = upload_split(
             self,
             file_path,
@@ -186,7 +248,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
         stop=stop_after_attempt(3),
         retry=retry_if_exception_type(Exception),
     )
-    def _upload_native(self, file_path, file_name, mime_type, dest_id, in_dir=True):
+    def _upload_native(self, file_path, file_name, mime_type, dest_id):
         file_metadata = {
             "name": file_name,
             "description": Config.GD_DESP,
@@ -208,12 +270,7 @@ class GoogleDriveUpload(GoogleDriveHelper):
             if not Config.IS_TEAM_DRIVE:
                 self.set_permission(response["id"])
 
-            drive_file = (
-                self.service.files()
-                .get(fileId=response["id"], supportsAllDrives=True)
-                .execute()
-            )
-            return self.G_DRIVE_BASE_DOWNLOAD_URL.format(drive_file.get("id"))
+            return self.G_DRIVE_BASE_DOWNLOAD_URL.format(response["id"])
         media_body = MediaFileUpload(
             file_path, mimetype=mime_type, resumable=True, chunksize=100 * 1024 * 1024
         )
@@ -257,7 +314,6 @@ class GoogleDriveUpload(GoogleDriveHelper):
                                 file_name,
                                 mime_type,
                                 dest_id,
-                                in_dir,
                             )
                     else:
                         LOGGER.error(f"Got: {reason}")
@@ -269,17 +325,9 @@ class GoogleDriveUpload(GoogleDriveHelper):
             remove(file_path)
         except Exception:
             pass
-        # A single-chunk upload may finish between progress updates. Count
-        # its remaining bytes before the next file starts in a mixed folder.
+        # A single-chunk upload may finish between progress updates.
         self.proc_bytes += file_size - self.file_processed_bytes
         self.file_processed_bytes = 0
         if not Config.IS_TEAM_DRIVE:
             self.set_permission(response["id"])
-        if not in_dir:
-            drive_file = (
-                self.service.files()
-                .get(fileId=response["id"], supportsAllDrives=True)
-                .execute()
-            )
-            return self.G_DRIVE_BASE_DOWNLOAD_URL.format(drive_file.get("id"))
-        return
+        return self.G_DRIVE_BASE_DOWNLOAD_URL.format(response["id"])
